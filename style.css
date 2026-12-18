@@ -491,3 +491,15 @@ footer a:hover {
         margin-bottom: 15px;
     }
 }
+/* Code blocks in articles */
+pre {
+    background: #f5f5f5;
+    padding: 12px 16px;
+    border-radius: 6px;
+    overflow-x: auto;
+}
+
+code {
+    font-family: Consolas, Menlo, monospace;
+    font-size: 0.9em;
+}

@@ -185,24 +185,82 @@ const POSTS = [
 When does it stop? The process repeats until vocab_size is reached or no adjacent pairs remain to merge (e.g., all words become single tokens).
 
             </p>
-            
+            <p>To better understand the process, I worked through a simple example. The text isn't meaningful; it's built from repeated characters so it's easy to see how BPE handles repetition:</p>
+            <pre><code>
+Text: "AABFGCD AA F G AABVT  CDA CABAAB"
+Initial vocabs: {A, B, F, G, C, D, V, T}
+step 1: [(AA, 4), (AB, 3), (BF, 1), (GC, 1), (CD, 2), ...] # go through the words in text and pair i, i+1 chars and count the freq within the text
+decision --> AA is the max. therefore, vocabs = Initial vocabs + {AA}
+        to ease the intituion, I replace AA with Z: ZBFGCD Z F G ZBVT CDA CABZB
+
+step 2: [(ZB, 2), (BF, 1), (FG, 1), (GC, 1), (CD, 2), ...]
+decision --> either ZB or CD, we choose ZB here. therefore, vocabs = vocabs + {AAB}
+        to ease the intituion, I replace ZB with X: XFGCD Z F G XVT CDA CABX
+
+step 3: [(XF, 1), (FG, 1), (GC, 1), (CD, 2), (), ...]
+decision --> max in CD. therefore, vocabs = vocabs + {CD}
+        to ease the intituion, I replace CD with Y: XFGY Z F G XVT YA CABX
+
+Terminate or Continue # all pairs are appearing once in the text therefore, we can chose to stop here based on the rule no pair appears more than one, or we can keep going to reach a vocab_size threshold...I chose terminate :)
+Final Vocabulary: {A, B, F, G, C, D, V, T, AA, AAB, CD}
+</code></pre>
             
             <h4>WordPiece</h4>
             
             <p>
-                The WordPiece algorithm is very similar to BPE in terms of building the vocabulary bottom-up, but with a small alteration. One of the main differences is how they calculate the most frequent pair. In BPE, the frequency is the number of times a pair of tokens appears together in the corpus; however, in WordPiece, the frequency is relative, as this count is divided by the product of the frequencies of each of the sub-tokens. This penalizes pairs made of very frequent sub-tokens and focuses instead on how strongly the sub-tokens belong to each other rather than how often they repeat. So this difference mainly comes from the different perspectives of the two algorithms. In BPE, the idea is to compress the data and make the text shorter, whereas WordPiece was originally designed around language models and focuses on making the training text more likely.
+                The WordPiece algorithm is very similar to BPE in terms of building the vocabulary bottom-up, but with a small alteration. One of the main differences is how they calculate the most frequent pair. In BPE, the frequency is the number of times a pair of tokens appears together in the corpus; however, in WordPiece, the frequency is relative, as this count is divided by the product of the frequencies of each of the sub-tokens. 
+                This penalizes pairs made of very frequent sub-tokens and focuses instead on how strongly the sub-tokens belong to each other rather than how often they repeat [count(pair(i, i+1)) / (count(i)*count(i+1))]. 
+                So this difference mainly comes from the different perspectives of the two algorithms. 
+                In BPE, the idea is to compress the data and make the text shorter, whereas WordPiece was originally designed around language models and focuses on making the training text more likely. 
+                Also, in WordPiece, the starting vocabulary includes more than the individual characters. Each character that appears inside a word also gets a second version with a "##" prefix, which marks it as continuing a word rather than starting one. Merging then usually continues until the vocabulary reaches a target size (typically used in LMs - some also focus on likelihood threshold or nothing left to merge!).
             </p>
-            
+            <p>
+            To better understand WordPiece, I'll apply it to the same example. I won't show every step:
+            </p>
+
+<pre><code>
+Text: "AABFGCD AA F G AABVT  CDA CABAAB"
+Initial vocabs: {A, F, G, C, ##A, ##B, ##F, ##G, ##C, ##D, ##V, ##T}
+step 1: [(A ##A, 3/(3*7)), (##A ##B, 4/(7*4), ...)]
+decision: if you canculate for all the max is for pair ##F##G with score of 1. therefore, vocabs = Initial vocabs = {##F##G}
+        to ease the intituion, I replace ##F##G with Z: AABZCD AA F G AABVT CDA CABAAB
+
+step 2: [(A ##A, 3/(3*7)), (##A ##B, 4/(7*4), ..., (##F##G ##C, 1/(1*1)), ...]
+decision: again if you go through all possible pairs the winner is ##F##G##C
+.
+.
+Final Vocabulary: {A, C, F, G, ##A, ##B, ##C, ##D, ##F, ##G, ##T, ##V, ##FG, ##FGC, ##VT, ##FGCD, CD, ##BFGCD, ##BVT, AA, AABFGCD, AABVT, CDA, CA, CAB, CABA, CABAA, CABAAB}
+</code></pre>
             
             <h4>SentencePiece</h4>
             <p>
-                SentencePiece isn't a standalone subword algorithm—it's a tokenization framework that runs either BPE (bottom-up) or Unigram (top-down) directly on raw text. Its signature trick is replacing spaces with ▁ and treating it as an ordinary character in the stream, so spacing becomes part of the learned subwords and detokenization is lossless. So, I have not discussed the Unigram technique much, but the whole idea is to keep the tokens whose removal hurts the most. Unigram is generally more computationally expensive to train than BPE, which is one reason BPE is more widely used, especially with large corpora.
+                SentencePiece isn't a standalone subword algorithm, rather it's a tokenization framework that runs either BPE (bottom-up) or Unigram (top-down) directly on raw text. Its signature trick is replacing spaces with ▁ and treating it as an ordinary character in the stream, so spacing becomes part of the learned subwords and detokenization is lossless. So, I have not discussed the Unigram technique much, but the whole idea is to keep the tokens whose removal hurts the most. Unigram is generally more computationally expensive to train than BPE, which is one reason BPE is more widely used, especially with large corpora.
+                Considering the unigram scenario, what SentencePiece does is that it starts with a large set of candidates vocabs, which are every characters plus substrings that repeats (pairs which appears > 1 in the text).
+                Then it will give each vocab a probability using the expectation-maximization (EM) algorithm to check how hard a vocab is to be replaced.
+                Then it removes the vocab whose loss hurts the likelihood of the text least. This process is repeated until the vocabulary reaches the target size.
+            </p>
+            <p>
+            To better understand SentencePiece, I'll apply it to the same example. I won't show every step, I will use the loss rule for keeping and removing:
             </p>
             
+<pre><code>
+Text: "AABFGCD AA F G AABVT  CDA CABAAB"
+Initial vocabs: {▁, A, B, C, D, F, G, T, V, ▁AA, ▁AAB, ▁C, AA, AAB, AB, CD}
+step 1: [(_AA, 3/52), (AB, 4/52, ...)] # 52 is the total counts of all vocabs in the initial set
+decision: CD, AB, _C are selected to be kept in the vocab as the likelihood loss are the highest (harder to be replaced), the rest will be removed -- another alternative is to choose the ones that more frequently are used and keep those.
+        vocabs = Initial vocabs - {▁AA, ▁AAB, AA, AAB}
+        
+Final Vocabulary: {▁, A, B, C, D, F, G, T, V, ▁C, AB, CD}
+</code></pre>
+
+
             <h3>Part 2: What’s next?</h3>
             <p>
-                After the tokenizer is trained and the vocabulary is created, the next step is to convert new input text into its corresponding list of tokens. Two widely used encoding approaches are BPE, which applies the learned merge rules in priority (merge) order to combine base units into subwords, and WordPiece, which uses a greedy longest-match-first scan from left to right within each word. Another important point is that in WordPiece, non-initial subword pieces (tokens that are not at the start of a word) are typically prefixed with ## (such as ##ing) to show the model they continue an existing word rather than starting a new one. Whereas standard BPE often does not use ## and also in SentencePiece the beginning of a word is tagged with ▁ rather than the middle tokens.
-Once tokenization is done, the tokens are passed through the model, which I will cover later in another post!
+                After the tokenizer is trained and the vocabulary is created, the next step is to convert new input text into its corresponding list of tokens. 
+                Two widely used encoding approaches are BPE, which applies the learned merge rules in priority (merge) order to combine base units into subwords, and WordPiece, which uses a greedy longest-match-first scan from left to right within each word. 
+                As I mentioned before, in WordPiece, non-initial subword pieces (tokens that are not at the start of a word) are typically prefixed with ## (such as ##ing) to show the model they continue an existing word rather than starting a new one. 
+                Whereas standard BPE often does not use ## and also in SentencePiece the beginning of a word is tagged with ▁ rather than the middle tokens.
+                Once tokenization is done, the tokens are passed through the model, which I will cover later in another post!
 
             </p>
         `
